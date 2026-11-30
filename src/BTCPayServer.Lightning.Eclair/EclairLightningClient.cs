@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -105,18 +106,42 @@ namespace BTCPayServer.Lightning.Eclair
         public async Task<LightningPayment> GetPayment(string paymentHash, CancellationToken cancellation = default)
         {
             var result = await _eclairClient.GetSentInfo(paymentHash, null, cancellation);
-            if (result.Count == 0)
+            return ToLightningPayment(result);
+        }
+
+        private static GetSentInfoResponse SelectSentInfo(List<GetSentInfoResponse> parts)
+        {
+            // getsentinfo returns child attempts, not a payment-level outcome.
+            // Only report failure when every returned part has failed.
+            return parts.FirstOrDefault(p => p.Status.Type == "sent")
+                ?? parts.FirstOrDefault(p => p.Status.Type == "pending")
+                ?? parts.FirstOrDefault(p => p.Status.Type != "failed")
+                ?? parts.OrderBy(p => p.CreatedAt).LastOrDefault();
+        }
+
+        private static LightningPayment ToLightningPayment(List<GetSentInfoResponse> parts)
+        {
+            var sentInfo = SelectSentInfo(parts);
+            if (sentInfo == null)
                 return null;
-            var sentInfo = result.First();
-            var fees = sentInfo.Status.FeesPaid;
+            var amount = sentInfo.Amount;
+            var fees = sentInfo.Status.FeesPaid ?? LightMoney.Zero;
+            if (sentInfo.Status.Type == "sent")
+            {
+                // A hash lookup can include multiple parent payments. Sum only the
+                // successful parts belonging to the selected successful parent.
+                var sentParts = parts.Where(p => p.ParentId == sentInfo.ParentId && p.Status.Type == "sent").ToArray();
+                amount = new LightMoney(sentParts.Sum(p => p.Amount.MilliSatoshi));
+                fees = new LightMoney(sentParts.Sum(p => p.Status.FeesPaid?.MilliSatoshi ?? 0));
+            }
             var payment = new LightningPayment
             {
                 Id = sentInfo.Id.ToString(),
                 Preimage = sentInfo.Status.PaymentPreimage,
                 PaymentHash = sentInfo.PaymentHash,
                 CreatedAt = sentInfo.CreatedAt,
-                Amount = sentInfo.Amount,
-                AmountSent = sentInfo.Amount + fees,
+                Amount = amount,
+                AmountSent = amount + fees,
                 Fee = fees
             };
 
@@ -137,6 +162,44 @@ namespace BTCPayServer.Lightning.Eclair
             }
 
             return payment;
+        }
+
+        private async Task<PayResponse> WaitForPayment(string id, CancellationToken cancellation)
+        {
+            while (!cancellation.IsCancellationRequested)
+            {
+                var parts = await _eclairClient.GetSentInfo(null, id, cancellation);
+                var sentInfo = SelectSentInfo(parts);
+                var payment = ToLightningPayment(parts);
+                // A sent part proves success, but sibling parts may still add to
+                // the final amount and fees. Do not wait on unrelated parents.
+                if (payment?.Status == LightningPaymentStatus.Complete &&
+                    !parts.Any(p => p.ParentId == sentInfo.ParentId &&
+                        p.Status.Type != "sent" && p.Status.Type != "failed"))
+                {
+                    return new PayResponse(PayResult.Ok, new PayDetails
+                    {
+                        TotalAmount = payment.Amount,
+                        FeeAmount = payment.Fee,
+                        PaymentHash = new uint256(payment.PaymentHash),
+                        Preimage = new uint256(payment.Preimage),
+                        Status = LightningPaymentStatus.Complete
+                    });
+                }
+                if (payment?.Status == LightningPaymentStatus.Failed)
+                {
+                    var failure = sentInfo.Status.Failures?.LastOrDefault();
+                    var message = failure?.FailureMessage;
+                    var result = message != null &&
+                        (message.Contains("route") ||
+                         message.StartsWith("in-flight htlcs hold too much value", StringComparison.OrdinalIgnoreCase))
+                        ? PayResult.CouldNotFindRoute
+                        : PayResult.Error;
+                    return new PayResponse(result, message);
+                }
+                await Task.Delay(200, cancellation);
+            }
+            return new PayResponse(PayResult.Unknown);
         }
 
         public Task<LightningPayment[]> ListPayments(CancellationToken cancellation = default)
@@ -267,40 +330,7 @@ namespace BTCPayServer.Lightning.Eclair
                 };
                 var uuid = await _eclairClient.PayInvoice(req, cts.Token);
                 paymentAccepted = true;
-                while (!cts.Token.IsCancellationRequested)
-                {
-                    var status = await _eclairClient.GetSentInfo(null, uuid, cts.Token);
-                    if (!status.Any())
-                    {
-                        continue;
-                    }
-
-                    var sentInfo = status.First();
-                    switch (sentInfo.Status.Type)
-                    {
-                        case "sent":
-                            return new PayResponse(PayResult.Ok,
-                                new PayDetails
-                                {
-                                    TotalAmount = sentInfo.Amount,
-                                    FeeAmount = sentInfo.Status.FeesPaid,
-                                    PaymentHash = new uint256(sentInfo.PaymentHash),
-                                    Preimage = new uint256(sentInfo.Status.PaymentPreimage),
-                                    Status = LightningPaymentStatus.Complete
-                                });
-                        case "failed":
-                            var failure = sentInfo.Status.Failures.First();
-                            var result =
-                                failure.FailureMessage.Contains("route") ||
-                                failure.FailureMessage.StartsWith("in-flight htlcs hold too much value", StringComparison.OrdinalIgnoreCase)
-                                ? PayResult.CouldNotFindRoute
-                                : PayResult.Error;
-                            return new PayResponse(result, failure.FailureMessage);
-                        case "pending":
-                            await Task.Delay(200, cts.Token);
-                            break;
-                    }
-                }
+                return await WaitForPayment(uuid, cts.Token);
             }
             catch (EclairClient.EclairApiException exception)
             {
@@ -312,7 +342,6 @@ namespace BTCPayServer.Lightning.Eclair
                 // Transport errors can also hide a successful payment submission.
                 return new PayResponse(PayResult.Unknown, exception.Message);
             }
-            return new PayResponse(PayResult.Unknown);
         }
 
         public async Task<PayResponse> Pay(PayInvoiceParams payParams, CancellationToken cancellation = default)
@@ -335,37 +364,7 @@ namespace BTCPayServer.Lightning.Eclair
                 };
                 var uuid = await _eclairClient.SendToNode(req, cts.Token);
                 paymentAccepted = true;
-                while (!cts.Token.IsCancellationRequested)
-                {
-                    var status = await _eclairClient.GetSentInfo(null, uuid, cts.Token);
-                    if (!status.Any())
-                    {
-                        continue;
-                    }
-
-                    var sentInfo = status.First();
-                    switch (sentInfo.Status.Type)
-                    {
-                        case "sent":
-                            return new PayResponse(PayResult.Ok, new PayDetails
-                            {
-                                TotalAmount = sentInfo.Amount,
-                                FeeAmount = sentInfo.Status.FeesPaid,
-                                PaymentHash = new uint256(sentInfo.PaymentHash),
-                                Preimage = new uint256(sentInfo.Status.PaymentPreimage),
-                                Status = LightningPaymentStatus.Complete
-                            });
-                        case "failed":
-                            var failure = sentInfo.Status.Failures.First();
-                            var result = failure.FailureMessage.Contains("route")
-                                ? PayResult.CouldNotFindRoute
-                                : PayResult.Error;
-                            return new PayResponse(result, failure.FailureMessage);
-                        case "pending":
-                            await Task.Delay(200, cts.Token);
-                            break;
-                    }
-                }
+                return await WaitForPayment(uuid, cts.Token);
             }
             catch (EclairClient.EclairApiException exception)
             {
@@ -377,7 +376,6 @@ namespace BTCPayServer.Lightning.Eclair
                 // Transport errors can also hide a successful payment submission.
                 return new PayResponse(PayResult.Unknown, exception.Message);
             }
-            return new PayResponse(PayResult.Unknown);
         }
 
         public async Task<OpenChannelResponse> OpenChannel(OpenChannelRequest openChannelRequest,
