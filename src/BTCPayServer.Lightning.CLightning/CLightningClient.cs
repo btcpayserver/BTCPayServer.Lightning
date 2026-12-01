@@ -294,8 +294,20 @@ namespace BTCPayServer.Lightning.CLightning
 
         async Task<LightningPayment> GetPayment(string paymentHash, CancellationToken cancellation)
         {
+            var payment = await GetPaymentRecord(paymentHash, cancellation);
+            return payment is null ? null : ToLightningPayment(payment);
+        }
+
+        private async Task<CLightningPayment> GetPaymentRecord(string paymentHash, CancellationToken cancellation)
+        {
             var payments = await SendCommandAsync<CLightningPayment[]>("listpays", new { payment_hash = paymentHash }, false, true, cancellation);
-            return payments.Length == 0 ? null : ToLightningPayment(payments.Last());
+            // listpays returns one record per payment group, not per hash. A failed group
+            // must not hide a completed or ongoing payment, regardless of record order.
+            // Unfamiliar statuses must not establish failure either.
+            return payments.LastOrDefault(payment => payment.Status == "complete")
+                ?? payments.LastOrDefault(payment => payment.Status == "pending")
+                ?? payments.LastOrDefault(payment => payment.Status != "failed")
+                ?? payments.LastOrDefault();
         }
 
         async Task<LightningInvoice> ILightningClient.GetInvoice(string invoiceId, CancellationToken cancellation)
@@ -463,16 +475,15 @@ namespace BTCPayServer.Lightning.CLightning
             try
             {
                 var pr = BOLT11PaymentRequest.Parse(bolt11, Network);
-                var payments = await SendCommandAsync<CLightningPayment[]>("listpays", new { payment_hash = pr.PaymentHash?.ToString() }, false, true, cancellation);
-                // After a timeout, xpay may still be routing even if older entries all failed.
-                // After DESTINATION_PERM_FAIL it has stopped retrying, so failed records with
-                // no pending parts also settle the outcome. Empty or unfamiliar results do not.
-                var complete = payments.LastOrDefault(payment => payment.Status == "complete");
-                if (complete is null)
-                    return new PayResponse(acceptFailed && payments.Length > 0 && payments.All(payment => payment.Status == "failed")
+                var payment = await GetPaymentRecord(pr.PaymentHash?.ToString(), cancellation);
+                // A timeout alone does not establish failure. After DESTINATION_PERM_FAIL,
+                // xpay has stopped retrying, so an entirely failed lookup also settles it.
+                // Empty or unfamiliar results do not.
+                if (payment?.Status != "complete")
+                    return new PayResponse(acceptFailed && payment?.Status == "failed"
                         ? PayResult.Error
                         : PayResult.Unknown, errorDetail);
-                var response = ToLightningPayment(complete);
+                var response = ToLightningPayment(payment);
                 return new PayResponse(PayResult.Ok, new PayDetails
                 {
                     TotalAmount = response.AmountSent,

@@ -84,9 +84,10 @@ We expect this won't be needed in the future.
 
 ##### Core Lightning notes
 
+Core Lightning 26.06 or newer is required for both socket RPC and REST.
+
 An `http://` or `https://` server connects through the [clnrest](https://docs.corelightning.org/docs/rest) plugin.
 Use the URL of clnrest and provide `rune` or `runefilepath`.
-Core Lightning 24.11 or newer is required.
 
 A rune can limit what BTCPay Server may do. For receiving payments:
 
