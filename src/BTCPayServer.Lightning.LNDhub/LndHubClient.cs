@@ -129,7 +129,7 @@ namespace BTCPayServer.Lightning.LndHub
                 content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
             }
 
-            var req = new HttpRequestMessage
+            using var req = new HttpRequestMessage
             {
                 RequestUri = new Uri($"{WithTrailingSlash(_baseUri.ToString())}{path}"),
                 Method = method,
@@ -144,13 +144,15 @@ namespace BTCPayServer.Lightning.LndHub
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await GetAccessToken(cancellation));
             }
 
-            var res = await _httpClient.SendAsync(req, cancellation);
+            using var res = await _httpClient.SendAsync(req, cancellation);
             var str = await res.Content.ReadAsStringAsync();
+            var json = JToken.Parse(str);
 
-            if (!res.IsSuccessStatusCode || str.StartsWith("{\"error\":true,"))
+            if (!res.IsSuccessStatusCode ||
+                (json is JObject obj && obj["error"]?.Type == JTokenType.Boolean && obj["error"].Value<bool>()))
             {
                 var exception = new LndHubApiException(str);
-                if (!exception.AuthenticationFailed || isAuthRetry) throw exception;
+                if (path.StartsWith("auth") || !exception.AuthenticationFailed || isAuthRetry) throw exception;
 
                 await ClearAccessToken();
                 return await Send<TRequest, TResponse>(method, path, payload, true, cancellation);
@@ -160,38 +162,7 @@ namespace BTCPayServer.Lightning.LndHub
             {
                 return (TResponse)(object)new EmptyRequestModel();
             }
-            var data = JsonConvert.DeserializeObject<TResponse>(str);
-            
-            // Handle edge case: LNDhub returns only the PaymentData in case of self-payment
-            if (path == "payinvoice" && data is PaymentResponse { Decoded: null } paymentResponse)
-            {
-                var resp = new PaymentResponse
-                {
-                    PaymentError = paymentResponse.PaymentError ?? "",
-                    Decoded = JsonConvert.DeserializeObject<PaymentData>(str)
-                };
-                if (resp.PaymentRoute?.Fee is null && resp.AdditionalProperties?.TryGetValue("fee", out var weirdlyPlaceFeeProp) is true)
-                {
-                    var fee = weirdlyPlaceFeeProp.Type switch
-                    {
-                        JTokenType.Integer => new LightMoney(weirdlyPlaceFeeProp.Value<long>(),
-                            LightMoneyUnit.Satoshi),
-                        JTokenType.Float => new LightMoney((long)weirdlyPlaceFeeProp.Value<double>(),
-                            LightMoneyUnit.Satoshi),
-                        JTokenType.String => LightMoney.Satoshis(long.Parse(weirdlyPlaceFeeProp.Value<string>())),
-                        _ => null
-                    };
-                    if (fee != null)
-                    {
-                        resp.PaymentRoute ??= new PaymentRoute();
-                        resp.PaymentRoute.Fee = fee;
-                    }
-                }
-                
-                return (TResponse)Convert.ChangeType(resp, typeof(TResponse));
-            }
-
-            return data;
+            return json.ToObject<TResponse>();
         }
 
         public async Task<ILightningInvoiceListener> CreateInvoiceSession(CancellationToken cancellation = default)
@@ -280,7 +251,21 @@ namespace BTCPayServer.Lightning.LndHub
             public bool AuthenticationFailed => ErrorCode == 1;
             public LndHubApiException(string json)
             {
-                Error = JsonConvert.DeserializeObject<ErrorResponse>(json);
+                try
+                {
+                    var obj = JObject.Parse(json);
+                    if (obj["error"]?.Type == JTokenType.Boolean && obj["error"].Value<bool>() &&
+                        obj["code"]?.Type == JTokenType.Integer && int.TryParse(obj["code"].ToString(), out var code))
+                    {
+                        Error = new ErrorResponse(code, obj["message"]?.Type == JTokenType.String
+                            ? obj["message"].Value<string>()
+                            : null);
+                    }
+                }
+                catch (JsonException)
+                {
+                }
+                Error ??= new ErrorResponse(0, "Unrecognized LNDhub error response");
             }
         }
     }

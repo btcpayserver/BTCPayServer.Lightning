@@ -1,10 +1,13 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using BTCPayServer.Lightning.LNDhub.Models;
 using NBitcoin;
+using NBitcoin.Crypto;
+using Newtonsoft.Json;
 
 namespace BTCPayServer.Lightning.LndHub
 {
@@ -149,11 +152,14 @@ namespace BTCPayServer.Lightning.LndHub
 
         public async Task<PayResponse> Pay(string bolt11, PayInvoiceParams payParams, CancellationToken cancellation = default)
         {
+            // Invalid caller input is a local failure, not an uncertain payment outcome.
+            var pr = BOLT11PaymentRequest.Parse(bolt11, _network);
+            var payAmount = payParams?.Amount ?? pr.MinimumAmount;
             try
             {
-                var pr = BOLT11PaymentRequest.Parse(bolt11, _network);
-                var payAmount = payParams?.Amount ?? pr.MinimumAmount;
                 var response = await Client.Pay(bolt11, payParams, cancellation);
+                if (response == null)
+                    return new PayResponse(PayResult.Unknown, "LNDhub returned no payment result");
                 if (!string.IsNullOrEmpty(response.PaymentError))
                 {
                     // Exact pre-send rejections from LNbits v1.7.1, wrapped by its LNDhub extension.
@@ -182,7 +188,18 @@ namespace BTCPayServer.Lightning.LndHub
                     };
                     return new PayResponse(result, response.PaymentError);
                 }
-                var totalAmount = response.Decoded?.Amount;
+
+                // HTTP success and decoded invoice metadata do not prove settlement.
+                var preimage = response.PaymentPreimage;
+                if (preimage == null)
+                    return new PayResponse(PayResult.Unknown, "LNDhub returned no settlement evidence");
+                if (new uint256(Hashes.SHA256(preimage.ToBytes(false)), false) != pr.PaymentHash)
+                    return new PayResponse(PayResult.Unknown, "LNDhub returned a mismatched payment preimage");
+                if ((response.PaymentHash != null && response.PaymentHash != pr.PaymentHash) ||
+                    (response.Decoded?.PaymentHash != null && response.Decoded.PaymentHash != pr.PaymentHash))
+                    return new PayResponse(PayResult.Unknown, "LNDhub returned a mismatched payment hash");
+
+                var totalAmount = response.Decoded?.Amount ?? payAmount;
                 var feeAmount = response.PaymentRoute?.FeeMsat ??
                                 (totalAmount is null ? null : totalAmount - payAmount);
                 
@@ -190,16 +207,30 @@ namespace BTCPayServer.Lightning.LndHub
                 {
                     TotalAmount = totalAmount,
                     FeeAmount = feeAmount,
-                    Preimage = response.PaymentPreimage,
-                    PaymentHash = response.PaymentHash ?? pr.PaymentHash,
+                    Preimage = preimage,
+                    PaymentHash = pr.PaymentHash,
                     Status = LightningPaymentStatus.Complete
                 });
             }
             catch (LndHubClient.LndHubApiException exception)
             {
-                // https://github.com/BlueWallet/LndHub/blob/master/doc/Send-requirements.md#general-error-response
-                var result = exception.ErrorCode == 5 ? PayResult.CouldNotFindRoute : PayResult.Error;
+                // https://github.com/getAlby/lndhub.go/blob/main/lib/responses/errors.go
+                // Only explicit rejections before submission are safe for callers to retry.
+                var result = exception.ErrorCode switch
+                {
+                    1 or 2 or 3 or 4 or 8 => PayResult.Error,
+                    5 => PayResult.CouldNotFindRoute,
+                    _ => PayResult.Unknown
+                };
                 return new PayResponse(result, exception.Message);
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            {
+                return new PayResponse(PayResult.Unknown, "LNDhub payment request timed out");
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or FormatException)
+            {
+                return new PayResponse(PayResult.Unknown, "LNDhub payment response could not be verified");
             }
         }
 
