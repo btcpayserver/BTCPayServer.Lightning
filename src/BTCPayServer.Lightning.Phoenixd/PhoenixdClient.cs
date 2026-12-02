@@ -33,7 +33,10 @@ namespace BTCPayServer.Lightning.Phoenixd
                 throw new ArgumentNullException(nameof(address));
             if (network == null)
                 throw new ArgumentNullException(nameof(network));
-            _address = address;
+            var addressBuilder = new UriBuilder(address);
+            if (!addressBuilder.Path.EndsWith("/", StringComparison.Ordinal))
+                addressBuilder.Path += "/";
+            _address = addressBuilder.Uri;
             _username = username;
             _creds = creds ?? throw new ArgumentNullException(nameof(creds));
             Network = network;
@@ -77,7 +80,9 @@ namespace BTCPayServer.Lightning.Phoenixd
         public async Task<GetIncomingPaymentResponse> GetIncomingPayment(string paymentHash, string invoice = null,
             CancellationToken cts = default)
         {
-            return await SendCommandAsync<NoRequestModel, GetIncomingPaymentResponse>($"payments/incoming/{paymentHash}", NoRequestModel.Instance, cts, true);
+            if (!IsValidPaymentHash(paymentHash))
+                return null;
+            return await SendCommandAsync<NoRequestModel, GetIncomingPaymentResponse>($"payments/incoming/{Uri.EscapeDataString(paymentHash)}", NoRequestModel.Instance, cts, true);
         }
 
         public async Task<GetIncomingPaymentResponse[]> ListIncomingPayments(bool all = false, long? offset = null,
@@ -96,7 +101,18 @@ namespace BTCPayServer.Lightning.Phoenixd
         public async Task<GetOutgoingPaymentResponse> GetOutgoingPayment(string paymentHash, string invoice = null,
             CancellationToken cts = default)
         {
-            return await SendCommandAsync<NoRequestModel, GetOutgoingPaymentResponse>($"payments/outgoingbyhash/{paymentHash}", NoRequestModel.Instance, cts, true);
+            if (!IsValidPaymentHash(paymentHash))
+                return null;
+            return await SendCommandAsync<NoRequestModel, GetOutgoingPaymentResponse>($"payments/outgoingbyhash/{Uri.EscapeDataString(paymentHash)}", NoRequestModel.Instance, cts, true);
+        }
+
+        private static bool IsValidPaymentHash(string paymentHash)
+        {
+            // Reject malformed IDs before constructing an authenticated request.
+            return paymentHash != null && paymentHash.Length == 64 &&
+                   paymentHash.All(c => (c >= '0' && c <= '9') ||
+                                        (c >= 'a' && c <= 'f') ||
+                                        (c >= 'A' && c <= 'F'));
         }
 
         public async Task<GetOutgoingPaymentResponse[]> ListOutgoingPayments(bool all = false, long? offset = null,
