@@ -17,14 +17,28 @@ namespace BTCPayServer.Lightning.LNDhub.JsonConverters
             switch (reader.TokenType)
             {
                 case JsonToken.String:
-                    return uint256.Parse((string)reader.Value);
+                    var hex = (string)reader.Value;
+                    if (hex?.Length != 64 || !uint256.TryParse(hex, out var value))
+                        throw new JsonSerializationException("Expected a 32-byte hexadecimal value");
+                    return value;
                 case JsonToken.StartObject:
                     var obj = JObject.Load(reader);
-                    return obj["type"]?.Value<string>() == "Buffer" && obj["data"] != null
-                        ? new uint256(BitString(obj["data"].ToObject<byte[]>()))
-                        : null;
-                default:
+                    if (obj["type"]?.Type != JTokenType.String || obj["type"].Value<string>() != "Buffer" ||
+                        obj["data"] is not JArray data || data.Count != 32)
+                        throw new JsonSerializationException("Expected a Buffer containing 32 bytes");
+
+                    var bytes = new byte[32];
+                    for (var i = 0; i < bytes.Length; i++)
+                    {
+                        if (data[i].Type != JTokenType.Integer ||
+                            !byte.TryParse(data[i].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out bytes[i]))
+                            throw new JsonSerializationException("Buffer values must be integers between 0 and 255");
+                    }
+                    return new uint256(bytes, false);
+                case JsonToken.Null:
                     return null;
+                default:
+                    throw new JsonSerializationException("Expected a hexadecimal string or Buffer");
             };
         }
 
@@ -43,10 +57,5 @@ namespace BTCPayServer.Lightning.LNDhub.JsonConverters
                     break;
             }
         }
-    
-        private static string BitString(byte[] bytes) =>
-            BitConverter.ToString(bytes)
-                .Replace("-", "")
-                .ToLower(CultureInfo.InvariantCulture);
     }
 }

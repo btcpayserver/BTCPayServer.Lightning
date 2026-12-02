@@ -1,4 +1,3 @@
-using System;
 using Newtonsoft.Json;
 
 namespace BTCPayServer.Lightning.LNDhub.Models
@@ -26,11 +25,16 @@ namespace BTCPayServer.Lightning.LNDhub.Models
                     5 => "Route not found",
                     6 => "General server error",
                     7 => "Node failure",
-                    _ => throw new ArgumentOutOfRangeException()
+                    8 => "Bad arguments",
+                    9 => "Payment in transit",
+                    10 => "Payment failed",
+                    11 => "Service shutting down",
+                    _ => $"Unknown LNDhub error ({Code})"
                 };
+            set => CustomMessage = value;
         }
     
-        private string CustomMessage { get; }
+        private string CustomMessage { get; set; }
 
         public ErrorResponse(int code, string customMessage = null)
         {
