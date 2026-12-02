@@ -176,53 +176,53 @@ namespace BTCPayServer.Lightning.Phoenixd
                 content = new FormUrlEncodedContent(x.Select(pair => pair));
             }
 
-            int retry = 0;
-retry:
-            var httpRequest = new HttpRequestMessage
+            for (int retry = 0; ; retry++)
             {
-                Method = httpGet ? HttpMethod.Get : HttpMethod.Post,
-                RequestUri = new Uri(_address, method),
-                Content = content
-            };
-            httpRequest.Headers.Accept.Clear();
-            httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            httpRequest.Headers.Authorization = _creds.CreateAuthenticationHeaderValue(_username);
-            try
-            {
-                using var rawResult = await _httpClient.SendAsync(httpRequest, cts);
-                var rawJson = await rawResult.Content.ReadAsStringAsync();
-                if (!rawResult.IsSuccessStatusCode)
+                using var httpRequest = new HttpRequestMessage
                 {
-                    PhoenixdApiError apiError = null;
+                    Method = httpGet ? HttpMethod.Get : HttpMethod.Post,
+                    RequestUri = new Uri(_address, method),
+                    Content = content
+                };
+                httpRequest.Headers.Accept.Clear();
+                httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                httpRequest.Headers.Authorization = _creds.CreateAuthenticationHeaderValue(_username);
+                try
+                {
+                    using var rawResult = await _httpClient.SendAsync(httpRequest, cts);
+                    var rawJson = await rawResult.Content.ReadAsStringAsync();
+                    if (!rawResult.IsSuccessStatusCode)
+                    {
+                        PhoenixdApiError apiError = null;
+
+                        try
+                        {
+                            apiError = JsonConvert.DeserializeObject<PhoenixdApiError>(rawJson, SerializerSettings);
+                        }
+                        catch
+                        {
+                            apiError = new PhoenixdApiError { Error = rawJson };
+                        }
+
+                        throw new PhoenixdApiException { Error = apiError };
+                    }
 
                     try
                     {
-                        apiError = JsonConvert.DeserializeObject<PhoenixdApiError>(rawJson, SerializerSettings);
+                        return JsonConvert.DeserializeObject<TResponse>(rawJson, SerializerSettings);
                     }
                     catch
                     {
-                        apiError = new PhoenixdApiError { Error = rawJson };
+                        if (typeof(TResponse) == typeof(string))
+                            return (TResponse)(object)rawJson;
+                        throw new PhoenixdApiException { Error = new PhoenixdApiError { Error = rawJson } };
                     }
-
-                    throw new PhoenixdApiException { Error = apiError };
                 }
-
-                try
+                // POSTs may already have executed; only read-only GETs can be replayed safely.
+                catch (HttpRequestException e) when (httpGet && e.InnerException is IOException && retry < 10)
                 {
-                    return JsonConvert.DeserializeObject<TResponse>(rawJson, SerializerSettings);
+                    await Task.Delay(100 * (retry + 1), cts);
                 }
-                catch
-                {
-                    if (typeof(TResponse) == typeof(string))
-                        return (TResponse)(object)rawJson;
-                    throw new PhoenixdApiException { Error = new PhoenixdApiError { Error = rawJson } };
-                }
-            }
-            catch (HttpRequestException e) when (e.InnerException is IOException && retry < 10)
-            {
-                retry++;
-                await Task.Delay(100 * retry, cts);
-                goto retry;
             }
         }
 
