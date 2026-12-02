@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -342,9 +341,9 @@ namespace BTCPayServer.Lightning.Eclair
                 content = new FormUrlEncodedContent(x.Select(pair => pair));
             }
 
-            int retry = 0;
-retry:
-            var httpRequest = new HttpRequestMessage
+            // Every Eclair command is a POST and may have executed before a transport error.
+            // Never replay it automatically.
+            using var httpRequest = new HttpRequestMessage
             {
                 Method = HttpMethod.Post,
                 RequestUri = new Uri(_address, method),
@@ -353,25 +352,16 @@ retry:
             httpRequest.Headers.Accept.Clear();
             httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.Default.GetBytes($"{_username ?? string.Empty}:{_password}")));
-            try
+            using var rawResult = await _httpClient.SendAsync(httpRequest, cts);
+            var rawJson = await rawResult.Content.ReadAsStringAsync();
+            if (!rawResult.IsSuccessStatusCode)
             {
-                using var rawResult = await _httpClient.SendAsync(httpRequest, cts);
-                var rawJson = await rawResult.Content.ReadAsStringAsync();
-                if (!rawResult.IsSuccessStatusCode)
+                throw new EclairApiException
                 {
-                    throw new EclairApiException
-                    {
-                        Error = JsonConvert.DeserializeObject<EclairApiError>(rawJson, SerializerSettings)
-                    };
-                }
-                return JsonConvert.DeserializeObject<TResponse>(rawJson, SerializerSettings);
+                    Error = JsonConvert.DeserializeObject<EclairApiError>(rawJson, SerializerSettings)
+                };
             }
-            catch (HttpRequestException e) when (e.InnerException is IOException && retry < 10)
-            {
-                retry++;
-                await Task.Delay(100 * retry, cts);
-                goto retry;
-            }
+            return JsonConvert.DeserializeObject<TResponse>(rawJson, SerializerSettings);
         }
 
 
