@@ -30,12 +30,13 @@ namespace BTCPayServer.Lightning.LndHub
 
         internal static LightningInvoiceStatus ToLightningInvoiceStatus(InvoiceData data)
         {
+            if (data.IsPaid)
+                return LightningInvoiceStatus.Paid;
+
             var expiresAt = data.CreatedAt + data.ExpireTime;
             return expiresAt <= DateTimeOffset.UtcNow
                 ? LightningInvoiceStatus.Expired
-                : data.IsPaid
-                    ? LightningInvoiceStatus.Paid
-                    : LightningInvoiceStatus.Unpaid;;
+                : LightningInvoiceStatus.Unpaid;
         }
 
         internal static LightningPayment ToLightningPayment(TransactionData data)
