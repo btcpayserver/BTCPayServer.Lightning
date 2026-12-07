@@ -45,6 +45,13 @@ namespace BTCPayServer.Lightning
 
     public static class LightningConnectionStringHelper
     {
+        [Obsolete("Configure endpoint security on the caller-supplied HttpClient. This legacy check does not validate TLS certificates or prevent SSRF.")]
+        public static bool VerifySecureEndpoint(Uri uri, bool allowInsecure)
+        {
+            return uri.Scheme == Uri.UriSchemeHttps || allowInsecure ||
+                   uri.Host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static Dictionary<string, string> ExtractValues(string connectionString, out string type)
         {
             var parts = connectionString.Split(new [] { ';' }, StringSplitOptions.RemoveEmptyEntries);
