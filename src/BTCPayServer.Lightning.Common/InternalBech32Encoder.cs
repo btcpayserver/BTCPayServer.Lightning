@@ -293,7 +293,10 @@ namespace BTCPayServer.Lightning
             var polymod = Polymod(values) ^ 1;
             if (polymod != 0)
             {
-                var epos = locate_errors(polymod, bechStringLen - 1);
+                // The error locator cannot handle positions beyond its lookup table.
+                var epos = bechStringLen - 1 > GF1024_EXP.Length
+                    ? Array.Empty<int>()
+                    : locate_errors(polymod, bechStringLen - 1);
                 errorPosition = epos;
                 if (epos.Length == 0)
                     return false;
