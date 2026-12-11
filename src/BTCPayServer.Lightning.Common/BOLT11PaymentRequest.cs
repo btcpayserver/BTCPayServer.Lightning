@@ -55,6 +55,8 @@ namespace BTCPayServer.Lightning
             _Prefixes.Add(("BTC", ChainName.Mainnet), "lnbc");
             _Prefixes.Add(("BTC", ChainName.Testnet), "lntb");
             _Prefixes.Add(("BTC", ChainName.Regtest), "lnbcrt");
+            _Prefixes.Add(("BTC", Bitcoin.Instance.Signet.ChainName), "lntbs");
+            _Prefixes.Add(("BTC", Bitcoin.Instance.Testnet4.ChainName), "lntb");
         }
         readonly static char[] digits = new[] { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' };
         string _str;
