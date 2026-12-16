@@ -200,7 +200,7 @@ namespace BTCPayServer.Lightning
                 {
                     case Bolt11FieldType.P:
                         if (size != 52 * 5)
-                            break;
+                            throw new FormatException("Invalid BOLT11: invalid length for 'p'");
                         if (PaymentHash != null)
                             throw new FormatException("Invalid BOLT11: Duplicate 'p'");
                         PaymentHash = new uint256(reader.ReadBytes(32), false);
@@ -224,7 +224,7 @@ namespace BTCPayServer.Lightning
 
                     case Bolt11FieldType.S:
                         if (size != 52 * 5)
-                            break;
+                            throw new FormatException("Invalid BOLT11: invalid length for 's'");
                         if (PaymentSecret != null)
                             throw new FormatException("Invalid BOLT11: Duplicate 's'");
                         PaymentSecret = new uint256(reader.ReadBytes(32), false);
@@ -232,7 +232,7 @@ namespace BTCPayServer.Lightning
 
                     case Bolt11FieldType.N:
                         if (size != 53 * 5)
-                            break;
+                            throw new FormatException("Invalid BOLT11: invalid length for 'n'");
                         ExplicitPayeePubKey = new PubKey(reader.ReadBytes(33));
                         break;
 
@@ -276,7 +276,7 @@ namespace BTCPayServer.Lightning
 
                     case Bolt11FieldType.H:
                         if (size != 52 * 5)
-                            break;
+                            throw new FormatException("Invalid BOLT11: invalid length for 'h'");
                         DescriptionHash = new uint256(reader.ReadBytes(32), false);
                         break;
 
@@ -323,6 +323,9 @@ namespace BTCPayServer.Lightning
                     throw new FormatException("Invalid BOLT11: Invalid size");
                 reader.Consume(skip);
             }
+
+            if (PaymentHash == null)
+                throw new FormatException("Invalid BOLT11: missing 'p'");
 
             reader = new BitReader(bitArray, bitArray.Count - 520 - 30);
             int byteCount = Math.DivRem(reader.Count, 8, out var remainder);
