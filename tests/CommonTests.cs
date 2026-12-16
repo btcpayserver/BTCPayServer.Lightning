@@ -845,7 +845,8 @@ retry:
             // Feature bits at index 63 or above must not overflow the 64-bit FeatureBits
             // enum and corrupt unrelated low bits (issue #104). This invoice advertises
             // feature bits 149 (trampoline placeholder, as used by ACINQ Phoenix), 15 and 9.
-            p = BOLT11PaymentRequest.Parse("lnbc1pj48ugq9q7sqqqqqqqqqqqqqqqqqqqqqqqqqpqsq0ek3nzu5qmahkcf28n2le2mgrz3argfyzqr96ha0yz9nedsah8uqrhg3fl24pyk0n2edx6ycpwznfmfp36qxvm2tam0kkzzy28wus4sqxryag5", Network.Main);
+            // The payment hash is zero; a p field is required for the invoice to parse.
+            p = BOLT11PaymentRequest.Parse("lnbc1pj48ugqpp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9q7sqqqqqqqqqqqqqqqqqqqqqqqqqpqsq0ek3nzu5qmahkcf28n2le2mgrz3argfyzqr96ha0yz9nedsah8uqrhg3fl24pyk0n2edx6ycpwznfmfp36qxvm2tam0kkzzy28wus4sqce7y7y", Network.Main);
             // The enum only carries the representable low bits (9 and 15)...
             Assert.Equal(FeatureBits.TLVOnionPayloadOptional | FeatureBits.PaymentAddrOptional, p.FeatureBits);
             // ...and no longer wraps bit 149 into the unrelated bit 21 (149 % 64 == 21).
