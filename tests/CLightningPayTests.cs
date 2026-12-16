@@ -127,25 +127,21 @@ namespace BTCPayServer.Lightning.Tests
             Assert.Equal(2_500_000L, prms["maxfee"].Value<long>());
         }
 
-        [Fact]
-        public async Task PayMaxFeePercentKeepsExemptFeeFloorOnSmallPayments()
+        [Theory]
+        [InlineData(0.5d, 500L)]
+        [InlineData(0d, 0L)]
+        public async Task PayHonorsMaxFeePercentOnSmallPayments(double feePercent, long expectedFeeMsat)
         {
-            // The legacy 'pay' command left 'exemptfee' at 5000msat, so a small payment was accepted
-            // when its fee was below 5000msat even if that exceeded the percentage. xpay's 'maxfee'
-            // overrides exemptfee, so the floor has to be folded in or small payments get a ceiling
-            // an order of magnitude tighter than before.
             var payParams = new PayInvoiceParams
             {
                 Amount = LightMoney.Satoshis(100),
-                MaxFeePercent = 0.5d
+                MaxFeePercent = feePercent
             };
-            var (method, prms) = await CapturePayRequest(ZeroAmountInvoice, payParams, 100000L, 105000L);
+            var (method, prms) = await CapturePayRequest(ZeroAmountInvoice, payParams, 100_000L, 100_000L);
 
             Assert.Equal("xpay", method);
             Assert.Equal(100_000L, prms["amount_msat"].Value<long>());
-
-            // 0.5% of 100_000 msat is only 500 msat; exemptfee's 5000msat floor wins.
-            Assert.Equal(5_000L, prms["maxfee"].Value<long>());
+            Assert.Equal(expectedFeeMsat, prms["maxfee"].Value<long>());
         }
     }
 }

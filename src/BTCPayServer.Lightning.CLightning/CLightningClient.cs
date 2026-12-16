@@ -365,11 +365,6 @@ namespace BTCPayServer.Lightning.CLightning
             return payments.Select(ToLightningPayment).ToArray();
         }
 
-        // Default of c-lightning's 'exemptfee' on the legacy 'pay' command: fees below this are
-        // accepted regardless of the percentage ceiling. xpay has no equivalent knob, so it is
-        // folded into the absolute 'maxfee' we compute from MaxFeePercent.
-        const long CLightningExemptFeeMilliSatoshi = 5000;
-
         private async Task<PayResponse> PayAsync(string bolt11, PayInvoiceParams payParams, CancellationToken cancellation = default)
         {
             var isKeysend = bolt11 == null;
@@ -396,34 +391,19 @@ namespace BTCPayServer.Lightning.CLightning
                 // Normally, it should be possible to pay above the minimum amount, but CLN doesn't support it, unless the bolt amount is 0.
                 var explicitAmount = pr?.MinimumAmount is null || pr?.MinimumAmount == LightMoney.Zero ?  payParams?.Amount : null;
 
-                long? maxFeeFlat = payParams?.MaxFeeFlat is null ? null : new LightMoney(payParams?.MaxFeeFlat).MilliSatoshi;
-
-                if (maxFeeFlat is null)
+                long? maxFeeMsat = payParams?.MaxFeeFlat is { } flatFee ? new LightMoney(flatFee).MilliSatoshi : null;
+                if (maxFeeMsat is null && payParams?.MaxFeePercent is { } feePercent)
                 {
-                    if (payParams?.MaxFeePercent is { } feePercent)
-                    {
-                        // Before the switch to xpay, MaxFeePercent was handed to 'pay' as its native
-                        // 'maxfeepercent' for every invoice, with 'exemptfee' left at its 5000msat default,
-                        // so a payment was accepted when the fee was below *either* the percentage or
-                        // 5000msat. xpay takes only an absolute 'maxfee' (which overrides both of those),
-                        // so rebuild the same ceiling here as max(percentage, exemptfee).
-                        // The percentage applies to the amount actually being paid: the explicit amount when
-                        // we supply one (keysend, or a bolt11 without an amount), otherwise the amount carried
-                        // by the invoice.
-                        var feeBase = explicitAmount ?? pr?.MinimumAmount;
-                        // 'maxfee' is expressed in millisatoshi (like the flat MaxFeeFlat branch above), so the
-                        // percentage must be applied in millisatoshi as well.
-                        if (feeBase is not null && feeBase != LightMoney.Zero)
-                            maxFeeFlat = Math.Max(
-                                (long)(feeBase.ToDecimal(LightMoneyUnit.MilliSatoshi) * (decimal)feePercent / 100m),
-                                CLightningExemptFeeMilliSatoshi);
-                    }
+                    // xpay takes an absolute limit. Round down to whole msat, even below its default fee floor.
+                    var feeBase = explicitAmount ?? pr?.MinimumAmount;
+                    if (feeBase is not null && feeBase != LightMoney.Zero)
+                        maxFeeMsat = (long)(feeBase.MilliSatoshi * (decimal)feePercent / 100m);
                 }
 
                 var command = isKeysend ? "xkeysend" : "xpay";
                 object opts = isKeysend
-                    ? new { destination = payParams.Destination.ToHex(), amount_msat = explicitAmount!.MilliSatoshi, maxfee = maxFeeFlat }
-                    : new { invstring = bolt11, amount_msat = explicitAmount?.MilliSatoshi, maxfee = maxFeeFlat };
+                    ? new { destination = payParams.Destination.ToHex(), amount_msat = explicitAmount!.MilliSatoshi, maxfee = maxFeeMsat }
+                    : new { invstring = bolt11, amount_msat = explicitAmount?.MilliSatoshi, maxfee = maxFeeMsat };
                 var response = await SendCommandAsync<CLightningPayResponse>(command, opts, false, cancellation: cts.Token, onSending: () => requestSent = true);
 
                 return new PayResponse(PayResult.Ok, new PayDetails
