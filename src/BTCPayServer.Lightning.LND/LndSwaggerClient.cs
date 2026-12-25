@@ -7029,6 +7029,7 @@ namespace BTCPayServer.Lightning.LND
         private string _push_sat;
         private int? _target_conf;
         private string _sat_per_byte;
+        private string _sat_per_vbyte;
         private bool? _private;
         private string _min_htlc_msat;
         private long? _remote_csv_delay;
@@ -7114,6 +7115,21 @@ namespace BTCPayServer.Lightning.LND
                 if (_sat_per_byte != value)
                 {
                     _sat_per_byte = value;
+                    RaisePropertyChanged();
+                }
+            }
+        }
+
+        /// <summary>/ A manual fee rate set in sat/vbyte for the funding transaction.</summary>
+        [Newtonsoft.Json.JsonProperty("sat_per_vbyte", Required = Newtonsoft.Json.Required.Default, NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string Sat_per_vbyte
+        {
+            get { return _sat_per_vbyte; }
+            set
+            {
+                if (_sat_per_vbyte != value)
+                {
+                    _sat_per_vbyte = value;
                     RaisePropertyChanged();
                 }
             }

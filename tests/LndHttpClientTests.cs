@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BTCPayServer.Lightning.LND;
 using NBitcoin;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace BTCPayServer.Lightning.Tests
@@ -62,22 +63,48 @@ namespace BTCPayServer.Lightning.Tests
             Assert.Equal(new Uri($"{scheme}://localhost:8080/"), client.SwaggerClient._LndSettings.Uri);
         }
 
+        [Theory]
+        [InlineData(null)]
+        [InlineData(2)]
+        public async Task OpenChannelUsesVirtualByteFeeRate(int? satPerVbyte)
+        {
+            var handler = new TrackingHandler();
+            using var httpClient = new HttpClient(handler);
+            ILightningClient client = new LndClient(new LndSwaggerClient(
+                new LndRestSettings(new Uri("http://localhost:8080/")) { Macaroon = new byte[] { 1, 2 } },
+                httpClient), Network.RegTest);
+            var result = await client.OpenChannel(new OpenChannelRequest
+            {
+                NodeInfo = new NodeInfo(new Key().PubKey, "peer", 9735),
+                ChannelAmount = Money.Satoshis(1000000),
+                FeeRate = satPerVbyte.HasValue ? new FeeRate((decimal)satPerVbyte.Value) : null
+            });
+
+            Assert.Equal(OpenChannelResult.Ok, result.Result);
+            Assert.Equal(new Uri("http://localhost:8080/v1/channels"), handler.RequestUri);
+            var body = JObject.Parse(handler.RequestBody);
+            Assert.Null(body["sat_per_byte"]);
+            Assert.Equal(satPerVbyte?.ToString(), (string)body["sat_per_vbyte"]);
+        }
+
         private sealed class TrackingHandler : HttpMessageHandler
         {
             public Uri RequestUri { get; private set; }
             public string Macaroon { get; private set; }
+            public string RequestBody { get; private set; }
             public bool WebSocketRequested { get; private set; }
 
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
                 CancellationToken cancellationToken)
             {
                 RequestUri = request.RequestUri;
+                RequestBody = request.Content == null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
                 Macaroon = string.Join(",", request.Headers.GetValues("Grpc-Metadata-macaroon"));
                 WebSocketRequested = request.Method == HttpMethod.Connect || request.Headers.Contains("Sec-WebSocket-Key");
-                return Task.FromResult(new HttpResponseMessage(WebSocketRequested ? HttpStatusCode.BadRequest : HttpStatusCode.OK)
+                return new HttpResponseMessage(WebSocketRequested ? HttpStatusCode.BadRequest : HttpStatusCode.OK)
                 {
                     Content = new StringContent("{}")
-                });
+                };
             }
         }
     }

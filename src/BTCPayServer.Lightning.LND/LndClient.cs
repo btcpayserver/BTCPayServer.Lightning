@@ -857,7 +857,7 @@ retry:
                 };
                 if (openChannelRequest.FeeRate != null)
                 {
-                    req.Sat_per_byte = ((int)openChannelRequest.FeeRate.SatoshiPerByte).ToString();
+                    req.Sat_per_vbyte = ((int)openChannelRequest.FeeRate.SatoshiPerByte).ToString(CultureInfo.InvariantCulture);
                 }
                 var result = await this.SwaggerClient.OpenChannelSyncAsync(req, cancellation);
                 return new OpenChannelResponse(OpenChannelResult.Ok);
