@@ -1,0 +1,72 @@
+name: Publish LND 1.8.4 and Lightning.All 1.8.10
+
+on:
+  push:
+    branches: [jenny/publish-lnd-client-20261225]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-lnd-1.8.4-all-1.8.10
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RELEASE_COMMIT: 89b22345e359c44e5685783eeda0955ed4746118
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 89b22345e359c44e5685783eeda0955ed4746118
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Verify approved source, master CI and unpublished versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          python3 - <<'PY'
+          import json, os, urllib.request
+          def get(url, github=False):
+              headers = {"Accept": "application/json"}
+              if github:
+                  headers["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]
+              with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
+                  return json.load(response)
+          base = "https://api.github.com/repos/btcpayserver/BTCPayServer.Lightning/"
+          pr = get(base + "pulls/238", True)
+          assert pr["merged"] and pr["merge_commit_sha"] == os.environ["RELEASE_COMMIT"]
+          run = get(base + "actions/runs/51818811423", True)
+          assert run["head_sha"] == os.environ["RELEASE_COMMIT"] and run["conclusion"] == "success"
+          for package, version in [("btcpayserver.lightning.lnd", "1.8.4"), ("btcpayserver.lightning.all", "1.8.10")]:
+              index = get(f"https://api.nuget.org/v3-flatcontainer/{package}/index.json")
+              assert version not in index["versions"], f"{package} {version} already exists; review before retrying"
+          print("Approved merge and passing master CI verified; both package versions are unpublished.")
+          PY
+          grep -F '<Version>1.8.4</Version>' src/BTCPayServer.Lightning.LND/BTCPayServer.Lightning.LND.csproj
+          grep -F '<Version>1.8.10</Version>' src/BTCPayServer.Lightning.All/BTCPayServer.Lightning.All.csproj
+      - name: Pack the two approved releases
+        run: |
+          dotnet pack src/BTCPayServer.Lightning.LND/BTCPayServer.Lightning.LND.csproj --configuration Release --include-symbols -p:SymbolPackageFormat=snupkg -p:ContinuousIntegrationBuild=true -p:RepositoryCommit="$RELEASE_COMMIT" --output artifacts
+          dotnet pack src/BTCPayServer.Lightning.All/BTCPayServer.Lightning.All.csproj --configuration Release --include-symbols -p:SymbolPackageFormat=snupkg -p:ContinuousIntegrationBuild=true -p:RepositoryCommit="$RELEASE_COMMIT" --output artifacts
+          sha256sum artifacts/*.nupkg artifacts/*.snupkg > artifacts/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lightning-lnd-1.8.4-all-1.8.10
+          path: artifacts/
+          retention-days: 7
+      - name: Publish LND, then the aggregate package
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_KEY }}
+        run: |
+          test -n "$NUGET_API_KEY"
+          dotnet nuget push artifacts/BTCPayServer.Lightning.LND.1.8.4.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+          dotnet nuget push artifacts/BTCPayServer.Lightning.All.1.8.10.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
