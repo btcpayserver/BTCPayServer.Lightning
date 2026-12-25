@@ -31,5 +31,22 @@ namespace BTCPayServer.Lightning.Tests
                 + "tsvaft29n6srs0kwc6yjf88nv47988uw9qw0zu3zx7tfw8c79lhjxtxvqnq53snj3q073ej4d5qwhnlfm8gpxga40jmfe6jv5es53xgpajzw7f";
             Assert.Throws<FormatException>(() => BOLT11PaymentRequest.Parse(invoice, Network.Main));
         }
+
+        [Fact]
+        public void AcceptsLastSupportedExpirySecond()
+        {
+            // x = 249107333503 on timestamp 2^32, the last whole second before DateTimeOffset.MaxValue
+            var invoice = BOLT11PaymentRequest.Parse(
+                "lnbc25m1yqqqqqqpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5vdhkven9v5sxyetpdeessp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs9qrsgqxqg88llgstlnypgxe00ujdgqe7kujtl6hd9ryjxnz9p6rxvyeaka6dcqqve802x80x4dfghw9tmx75shghydtjaz9d22yyahdp0lau7rmy3zh32qpcpyejjje", Network.Main);
+            Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.MaxValue.ToUnixTimeSeconds()), invoice.ExpiryDate, TimeSpan.FromMilliseconds(1));
+        }
+
+        [Fact]
+        public void RejectsFirstUnsupportedExpirySecond()
+        {
+            // x = 249107333504
+            Assert.Throws<FormatException>(() => BOLT11PaymentRequest.Parse(
+                "lnbc25m1yqqqqqqpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5vdhkven9v5sxyetpdeessp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs9qrsgqxqg88llgsvqsfwx206p3h62554mgzmh8zgd094n7hlyk4xmvc7xvlq6e7nureuzwtwetq67m9xexlgn7ekcmwwzd9rx5tvd4e9s0ffggj8vk9797pqpfc37ff", Network.Main));
+        }
     }
 }
