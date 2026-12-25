@@ -393,7 +393,13 @@ namespace BTCPayServer.Lightning.Tests
                 if (src is LndClient)
                 {
                     var invoiceId = Encoders.Hex.EncodeData(paymentHash.ToBytes());
-                    var invoice = await dest.GetInvoice(invoiceId);
+                    using var settlement = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    var invoice = await dest.GetInvoice(invoiceId, settlement.Token);
+                    while (invoice?.Status != LightningInvoiceStatus.Paid)
+                    {
+                        await Task.Delay(100, settlement.Token);
+                        invoice = await dest.GetInvoice(invoiceId, settlement.Token);
+                    }
                     Assert.NotNull(invoice.CustomRecords);
                     Assert.Contains(invoice.CustomRecords, pair => pair.Key == 696969 && pair.Value == val696969);
                     Assert.Contains(invoice.CustomRecords, pair => pair.Key == 112111100 && pair.Value == val112111100);
@@ -687,9 +693,18 @@ retry:
                 var merchantInvoice2 = await dest.CreateInvoice(amount2, "Hello world", TimeSpan.FromSeconds(3600));
                 Logs.Tester.LogInformation($"{test.Name}: Created invoice {merchantInvoice2.Id}");
                 var noAmountInvoice = await dest.CreateInvoice(LightMoney.Zero, "Hello world", TimeSpan.FromSeconds(3600));
-                var waitToken = default(CancellationToken);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var waitToken = timeout.Token;
                 var listener = await dest.Listen(waitToken);
-                var waitTask = listener.WaitInvoice(waitToken);
+                // The stream can also deliver other invoices that finished settling after setup.
+                async Task<LightningInvoice> WaitForInvoice(string invoiceId)
+                {
+                    LightningInvoice received;
+                    do { received = await listener.WaitInvoice(waitToken); }
+                    while (received.Id != invoiceId);
+                    return received;
+                }
+                var waitTask = WaitForInvoice(merchantInvoice1.Id);
 
                 var payResponse = await src.Pay(merchantInvoice1.BOLT11, waitToken);
                 Assert.Equal(PayResult.Ok, payResponse.Result);
@@ -702,7 +717,7 @@ retry:
                 Assert.True(invoice.PaidAt.HasValue);
                 AssertEqual(amount1, invoice.AmountReceived);
 
-                var waitTask2 = listener.WaitInvoice(waitToken);
+                var waitTask2 = WaitForInvoice(merchantInvoice2.Id);
 
                 payResponse = await src.Pay(merchantInvoice2.BOLT11, waitToken);
                 AssertEqual(amount2, payResponse.Details.TotalAmount);
@@ -714,7 +729,7 @@ retry:
                 AssertEqual(invoice.Amount, invoice.AmountReceived);
                 Assert.Equal(invoice.Id, merchantInvoice2.Id);
                 AssertEqual(amount2, invoice.AmountReceived);
-                var waitTask3 = listener.WaitInvoice(waitToken);
+                var waitTask3 = WaitForInvoice(noAmountInvoice.Id);
                 await Task.Delay(100, waitToken);
                 listener.Dispose();
                 Logs.Tester.LogInformation($"{test.Name}: Listener disposed, should throw exception");
@@ -722,13 +737,16 @@ retry:
 
                 Logs.Tester.LogInformation($"{test.Name}: Testing with no amount invoice");
                 listener = await dest.Listen(waitToken);
-                var waitTask4 = listener.WaitInvoice(waitToken);
+                var waitTask4 = WaitForInvoice(noAmountInvoice.Id);
                 payResponse = await src.Pay(noAmountInvoice.BOLT11, new PayInvoiceParams() { Amount = amount2 }, waitToken);
                 Assert.Equal(PayResult.Ok, payResponse.Result);
                 AssertEqual(amount2, payResponse.Details.TotalAmount);
                 Logs.Tester.LogInformation($"{test.Name}: Paid invoice {merchantInvoice1.Id}");
                 invoice = await waitTask4;
+                Assert.Equal(noAmountInvoice.Id, invoice.Id);
+                Assert.True(invoice.PaidAt.HasValue);
                 Assert.Equal(amount2, invoice.AmountReceived);
+                listener.Dispose();
             }
         }
 
