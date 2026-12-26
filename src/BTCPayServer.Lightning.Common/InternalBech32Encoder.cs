@@ -345,13 +345,13 @@ namespace BTCPayServer.Lightning
             if (encoded == null)
                 throw new ArgumentNullException(nameof(encoded));
             CheckCase(encoded);
-            var buffer = Encoders.ASCII.DecodeData(encoded);
-            if (buffer.Any(b => b < 33 || b > 126))
+            // Check the chars, not their ASCII decoding: it keeps only the low byte of each one.
+            if (encoded.Any(c => c < 33 || c > 126))
             {
                 throw new FormatException("bech chars are out of range");
             }
             encoded = encoded.ToLowerInvariant();
-            buffer = Encoders.ASCII.DecodeData(encoded);
+            var buffer = Encoders.ASCII.DecodeData(encoded);
             var pos = encoded.LastIndexOf("1", StringComparison.OrdinalIgnoreCase);
             if (pos < 1 || pos + 7 > encoded.Length)
             {
