@@ -207,7 +207,10 @@ namespace BTCPayServer.Lightning
                         break;
 
                     case Bolt11FieldType.X:
-                        ExpiryDate = Timestamp + TimeSpan.FromSeconds(reader.ReadULongBE(size));
+                        var expiry = reader.ReadULongBE(size);
+                        if (expiry > (ulong)((DateTimeOffset.MaxValue - Timestamp).Ticks / TimeSpan.TicksPerSecond))
+                            throw new FormatException("Invalid BOLT11: Invalid expiry");
+                        ExpiryDate = Timestamp + TimeSpan.FromSeconds(expiry);
                         break;
 
                     case Bolt11FieldType.D:

@@ -33,8 +33,9 @@ namespace BTCPayServer.Lightning
             ulong value = 0;
             for (int i = 0; i < bitCount; i++)
             {
-                var v = Read() ? 1U : 0U;
-                value += (v << (bitCount - i - 1));
+                var v = Read() ? 1UL : 0UL;
+                // Saturate fields wider than 64 bits instead of wrapping around.
+                value = value > ulong.MaxValue >> 1 ? ulong.MaxValue : (value << 1) | v;
             }
             return value;
         }
