@@ -341,9 +341,18 @@ namespace BTCPayServer.Lightning
 
         public bool VerifySignature()
         {
-            if (ExplicitPayeePubKey == null)
-                return true; // it is useless to verify a signature with the recovered pubkey, it will always succeed
-            return ExplicitPayeePubKey.Verify(Hash, ECDSASignature);
+            if (ExplicitPayeePubKey != null)
+                return ExplicitPayeePubKey.Verify(Hash, ECDSASignature);
+            try
+            {
+                // Verifying with the recovered pubkey is useless, but the recovery itself can fail
+                RecoverPayeePubKey(Hash);
+                return true;
+            }
+            catch (Exception e) when (e is InvalidOperationException || e is ArgumentException)
+            {
+                return false;
+            }
         }
 
         // Bolt11FieldType defines the byte values that correspond to the supported
